@@ -33,9 +33,13 @@ The API reads the snapshot when it starts, which is why every run restarts it. T
 
 **When it runs:**
 
-- after a push to `main` (`pollSCM`, within 15 minutes);
-- once a day (`cron`), which picks up CDH changes and catalogue merges;
-- by hand (**Build Now**).
+- after a push to `main` (`pollSCM`, within 15 minutes): it always deploys;
+- every 15 minutes (`cron`): it first asks the server whether there is anything new (`server.sh check`, stage "Anything new?"). It deploys only when the published catalogue changed since the last harvest, or the last harvest is older than 24 hours (which picks up CDH changes). Otherwise the build stops there, grey, with the description "Nothing new";
+- by hand (**Build Now**): it always deploys.
+
+**How a catalogue merge reaches the live API.** After a merge, the catalogue's Publish workflow builds and publishes the catalogue on its GitHub Pages; its `manifest.json` carries the commit of the catalogue and of the standard it was built from. `server.sh check` reads that manifest and compares the two commits with `state/catalog.version`, which `server.sh harvest` writes after every harvest that did not fail completely. A new commit means a new harvest. A merged record is therefore live within about 15 minutes of the catalogue being published, and Jenkins needs no inbound access from GitHub. The settings are `MOSAIC_CATALOG_URL` (default `https://mosaic-mfl.github.io/catalog`) and `MOSAIC_MAX_AGE_H` (default 24).
+
+The catalogue also sends a notice after each merge (GitHub App, `repository_dispatch: catalog-updated`); it rebuilds the static copy of the API on GitHub Pages, not the live API.
 
 ## Set up once
 

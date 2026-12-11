@@ -7,8 +7,16 @@
 //      fails keeps its previous records; the build is then UNSTABLE (yellow), not failed.
 //   4. Restart the API on port 4201 and wait for /health (deploy/server.sh restart).
 //
-// It runs on every push to main (pollSCM) and once a day, so changes in the catalogue and in the
-// CDH reach the API. The API reads the snapshot when it starts, which is why each run restarts it.
+// When it runs:
+//   - on every push to main (pollSCM, within 15 minutes): always deploys;
+//   - every 15 minutes (cron): first asks the server whether there is anything new
+//     (deploy/server.sh check). It deploys only when the published catalogue changed since the last
+//     harvest (a merge in the catalogue, read from its manifest.json) or the last harvest is older
+//     than 24 hours (CDH changes). Otherwise the build stops there, marked "Nothing new" (grey).
+//   - by hand (Build Now): always deploys.
+// So a merged record reaches the live API within about 15 minutes of the catalogue being published,
+// with no inbound access to Jenkins. The API reads the snapshot when it starts, which is why each
+// deploy restarts it.
 //
 // Jenkins credentials (change the ids below if they are named differently):
 //   mosaic_api_host    Secret text: the server's host name or IP
@@ -43,12 +51,12 @@ pipeline {
     options {
         disableConcurrentBuilds()
         timeout(time: 30, unit: 'MINUTES')
-        buildDiscarder(logRotator(numToKeepStr: '30'))
+        buildDiscarder(logRotator(daysToKeepStr: '30'))   // the 15-minute checks add many short builds
     }
 
     triggers {
         pollSCM('H/15 * * * *')   // a push to main deploys within 15 minutes
-        cron('H 6 * * *')         // daily: CDH changes and catalogue merges
+        cron('H/15 * * * *')      // catalogue merges and the daily CDH refresh (stage "Anything new?")
     }
 
     environment {
@@ -75,7 +83,29 @@ pipeline {
             }
         }
 
+        stage('Anything new?') {
+            // only for the 15-minute timer; a push, the first run or Build Now always deploy
+            when { expression { !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty() } }
+            steps {
+                script {
+                    def out = ''
+                    try {
+                        out = runRemote("cd ${env.APP_DIR} && ${env.SERVER_ENV} bash deploy/server.sh check")
+                    } catch (Exception e) {
+                        // e.g. the server still has code without "check": deploy, which updates it
+                        echo "Could not check (${e.message}); deploying"
+                    }
+                    if (out.contains('DEPLOY=no')) {
+                        env.NOTHING_NEW = 'true'
+                        currentBuild.description = 'Nothing new'
+                        currentBuild.result = 'NOT_BUILT'
+                    }
+                }
+            }
+        }
+
         stage('Update code and dependencies') {
+            when { expression { env.NOTHING_NEW != 'true' } }
             steps {
                 script {
                     try {
@@ -100,6 +130,7 @@ pipeline {
         }
 
         stage('Harvest') {
+            when { expression { env.NOTHING_NEW != 'true' } }
             steps {
                 script {
                     def out = ''
@@ -118,6 +149,7 @@ pipeline {
         }
 
         stage('Restart API') {
+            when { expression { env.NOTHING_NEW != 'true' } }
             steps {
                 script {
                     try {

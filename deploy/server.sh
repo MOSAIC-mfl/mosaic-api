@@ -2,6 +2,7 @@
 # Run the live MOSAIC API on a Linux server with a conda environment.
 #
 #   deploy/server.sh install    install the pinned dependencies and this package into the environment
+#   deploy/server.sh check      is there anything to harvest? prints DEPLOY=yes or DEPLOY=no
 #   deploy/server.sh harvest    read every source and update state/snapshot.json
 #   deploy/server.sh restart    (re)start the API on $MOSAIC_API_PORT and wait until /health answers
 #   deploy/server.sh stop       stop it
@@ -14,6 +15,8 @@
 #   MOSAIC_API_PORT    4201
 #   MOSAIC_API_BIND    0.0.0.0                         address uvicorn listens on
 #   MOSAIC_API_CONFIG  $MOSAIC_API_HOME/config/mosaic-api.server.yaml
+#   MOSAIC_CATALOG_URL https://mosaic-mfl.github.io/catalog  the published catalogue that check watches
+#   MOSAIC_MAX_AGE_H   24                              check says yes when the last harvest is older
 #   CONDA_ENV          mosaic-api                      name (or path) of the conda environment
 #   CONDA_SH           <conda>/etc/profile.d/conda.sh; default: first found of ~/.miniforge3,
 #                      ~/miniforge3, /opt/miniforge3, /opt/anaconda3, /opt/conda, ~/anaconda3, ~/miniconda3
@@ -24,6 +27,8 @@ PORT="${MOSAIC_API_PORT:-4201}"
 BIND="${MOSAIC_API_BIND:-0.0.0.0}"
 CONFIG="${MOSAIC_API_CONFIG:-$HOME_DIR/config/mosaic-api.server.yaml}"
 ENV_NAME="${CONDA_ENV:-mosaic-api}"
+CATALOG_URL="${MOSAIC_CATALOG_URL:-https://mosaic-mfl.github.io/catalog}"
+MAX_AGE_H="${MOSAIC_MAX_AGE_H:-24}"
 LOG_DIR="$HOME_DIR/logs"
 PID_FILE="$HOME_DIR/state/api.pid"
 
@@ -64,6 +69,20 @@ except Exception as exc:  # noqa: BLE001
 EOF
 }
 
+# The version of the published catalogue: the catalogue and standard commits in its manifest.json,
+# written by the catalogue's Publish after each merge. Empty when the manifest cannot be read.
+catalog_version() {
+    python - "$CATALOG_URL" <<'EOF'
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1].rstrip("/") + "/manifest.json", timeout=30) as r:
+        m = json.load(r)
+    print(f"{m.get('commit', '')} {m.get('standard_commit', '')}".strip())
+except Exception as exc:  # noqa: BLE001
+    print(f"catalogue manifest not readable: {exc}", file=sys.stderr)
+EOF
+}
+
 running_pid() {
     if [ -f "$PID_FILE" ]; then
         local pid
@@ -98,14 +117,35 @@ case "${1:-}" in
         python -m mosaic_api --config "$CONFIG" --help >/dev/null
         echo "Installed mosaic-api $(git rev-parse --short HEAD)"
         ;;
+    check)
+        # Jenkins runs this every 15 minutes: harvest only when the published catalogue changed
+        # since the last harvest, or when the last harvest is older than MOSAIC_MAX_AGE_H (CDH).
+        activate >/dev/null
+        now="$(catalog_version)"
+        seen="$(cat "$HOME_DIR/state/catalog.version" 2>/dev/null || true)"
+        age_h="$(python -c "import os,sys,time; p=sys.argv[1]; print(int((time.time()-os.path.getmtime(p))//3600) if os.path.exists(p) else 999999)" "$HOME_DIR/state/last-harvest")"
+        if [ -n "$now" ] && [ "$now" != "$seen" ]; then
+            echo "DEPLOY=yes (catalogue changed: ${seen:-none} -> $now)"
+        elif [ "$age_h" -ge "$MAX_AGE_H" ]; then
+            echo "DEPLOY=yes (last harvest ${age_h} h ago)"
+        else
+            echo "DEPLOY=no (catalogue unchanged, last harvest ${age_h} h ago)"
+        fi
+        ;;
     harvest)
         activate
+        # read before harvesting: a change published during the harvest is picked up by the next check
+        version="$(catalog_version)"
         # 0 every source read; 2 some failed and kept their previous records; 1 all failed
         set +e
         python -m mosaic_api --config "$CONFIG" harvest 2>&1 | tee -a "$LOG_DIR/harvest.log"
         code=${PIPESTATUS[0]}
         set -e
         echo "HARVEST_EXIT=$code"
+        if [ "$code" -eq 0 ] || [ "$code" -eq 2 ]; then
+            touch "$HOME_DIR/state/last-harvest"
+            if [ -n "$version" ]; then echo "$version" > "$HOME_DIR/state/catalog.version"; fi
+        fi
         if [ "$code" -ne 0 ] && [ ! -f "$HOME_DIR/state/snapshot.json" ]; then
             echo "No snapshot yet: the API cannot start without harvested data" >&2
             exit 1

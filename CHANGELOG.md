@@ -2,6 +2,14 @@
 
 ## [0.1.0] - unreleased (first publication)
 
+### Changed (2026-12-11, the API is served from the CIAT server)
+- The API is published at https://mosaicapi.alliance.cgiar.org (CIAT server, Jenkins) and the
+  website reads it live. The static copy on GitHub Pages is retired: `.github/workflows/pages.yml`
+  becomes `check.yml`, which only checks and tests; it no longer builds, harvests or deploys, and no
+  longer listens to the catalogue's `catalog-updated` notice.
+- Jenkins checks the published catalogue every 15 minutes and harvests when it changed
+  (`deploy/server.sh check`).
+
 ### Fixed (2026-11-25, security review)
 - CDH translator: a `temporal.date`, `start_date` or `end_date` that is not an ISO date (year,
   month, day or date-time, as the standard's `coverageDate`) becomes an issue of that record and

@@ -1,12 +1,14 @@
-# Live API on the CIAT server (Jenkins)
+# The API on the CIAT server (Jenkins)
 
-The static API on GitHub Pages stays as it is. On top of it, the same FastAPI app runs live on a
-CIAT server, deployed by Jenkins. Both serve the same contract (`docs/openapi.json`).
+The API runs on a CIAT server, deployed by Jenkins, and is published at
+https://mosaicapi.alliance.cgiar.org (documentation at `/docs`, health at `/health`). It serves the
+contract in `docs/openapi.json`. The static copy that used to be published on GitHub Pages is
+retired; the website reads this API.
 
 | | |
 |---|---|
 | Folder | `/opt/mosaic-api` (a clone of this repository, branch `main`) |
-| Port | `4201` (`http://<server>:4201/`, docs at `/docs`, health at `/health`) |
+| Address | https://mosaicapi.alliance.cgiar.org, through CIAT's proxy to port `4201` on the server |
 | Python | conda environment `/home/mosaic-api/.miniforge3/envs/mosaic-api` (the server user's miniforge), Python 3.14 |
 | Configuration | [config/mosaic-api.server.yaml](../config/mosaic-api.server.yaml) |
 | Data | `state/snapshot.json` (harvested resources); logs in `logs/api.log` and `logs/harvest.log` |
@@ -39,7 +41,7 @@ The API reads the snapshot when it starts, which is why every run restarts it. T
 
 **How a catalogue merge reaches the live API.** After a merge, the catalogue's Publish workflow builds and publishes the catalogue on its GitHub Pages; its `manifest.json` carries the commit of the catalogue and of the standard it was built from. `server.sh check` reads that manifest and compares the two commits with `state/catalog.version`, which `server.sh harvest` writes after every harvest that did not fail completely. A new commit means a new harvest. A merged record is therefore live within about 15 minutes of the catalogue being published, and Jenkins needs no inbound access from GitHub. The settings are `MOSAIC_CATALOG_URL` (default `https://mosaic-mfl.github.io/catalog`) and `MOSAIC_MAX_AGE_H` (default 24).
 
-The catalogue also sends a notice after each merge (GitHub App, `repository_dispatch: catalog-updated`); it rebuilds the static copy of the API on GitHub Pages, not the live API.
+The catalogue's Publish workflow also sends a notice after each merge (GitHub App, `repository_dispatch: catalog-updated`). It used to rebuild the static copy of the API; with that copy retired, nothing in this repository listens to it, and the job can be removed from the catalogue.
 
 ## Set up once
 
@@ -83,10 +85,7 @@ The defaults (`MOSAIC_API_HOME=/opt/mosaic-api`, `MOSAIC_API_PORT=4201`, `CONDA_
 
 ## Website
 
-Once the API answers at its final address, the website can read it live instead of the static files. That address should be https, behind CIAT's reverse proxy with a domain name; a page served over https cannot call an `http://` API.
-
-- **Website:** this is the website's data-layer setting (live API URL), changed in the website repository.
-- **CORS:** the origins allowed to call the API are in `http.cors_origins` of the server configuration.
+The website reads this API: in its deployment workflow, `PUBLIC_MOSAIC_API_MODE: live` and `PUBLIC_MOSAIC_API_URL: https://mosaicapi.alliance.cgiar.org`. The origins allowed to call the API from a browser are in `http.cors_origins` of the server configuration; the website's origin, `https://mosaic-mfl.github.io`, is there.
 
 ## Updating dependencies
 

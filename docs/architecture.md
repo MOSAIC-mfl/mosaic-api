@@ -16,7 +16,7 @@ src/mosaic_api/
     quality/       schema_assessor (runs the MOSAIC level schemas)
     standard/      dist (loads vocabularies, crosswalks, schemas published with the catalogue build)
     store/         fs_json (one snapshot file; no database)
-    inbound/       http (FastAPI), exporter (static API)
+    inbound/       http (FastAPI), exporter (static export, for local previews)
     fetch.py       safe file/HTTPS reading (allow-list, limits)
   bootstrap.py   composition root: the only place adapters are chosen
   cli.py         entry point: harvest | export | serve | openapi
@@ -61,20 +61,22 @@ translator or a crosswalk reaches every record, not only the ones whose source f
 - **Nothing silent.** Values a translator cannot map are recorded as issues per record, in
   `/v1/sources`, with `records_with_issues`.
 
-## 3. Read side: queries and the static API
+## 3. Read side: queries and the static export
 
 `CatalogService` holds the snapshot in memory and answers sources, search over the records and get.
-`create_app()` exposes these as GET routes. The exporter calls the same routes and writes the
-answers as files, so the static API **is** the live API, frozen at harvest time.
+`create_app()` exposes these as GET routes, served live at https://mosaicapi.alliance.cgiar.org
+(Jenkins, [deployment.md](deployment.md)). The website calls these routes: search, filters, counts
+and sorting run on the server.
 
-**What the website does with the static API:**
+The exporter calls the same routes and writes the answers as files, so the static export **is** the
+API, frozen at harvest time. It is no longer published; it serves local previews (for example the
+landscape profile skill's preview) and the website's static adapter, which applies the same rules
+in the browser:
 
 1. Fetch `v1/sources.json` and `v1/_index/index.json`. The filter options and their labels are
    the website's own (no filters endpoint, ADR-0007); it counts them over the records. The index is internal (not in the contract): it lists the hashed files
    for in-browser search.
-2. Fetch the files the index lists that are not cached yet: `_index/summaries/<hash>.json` and
-   `_index/search/<hash>.json`. Hashed names never change, so they can be cached for good, in the
-   browser (HTTP cache or IndexedDB) and on the CDN.
+2. Fetch the files the index lists: `_index/summaries/<hash>.json` and `_index/search/<hash>.json`.
 3. Filter and search in the browser with the same rules as `domain/search.py` and
    `domain/text.py`:
    - **fold** every text before comparing it: casefold (ß→ss); NFKD with accents removed; ø, æ,
@@ -90,15 +92,6 @@ answers as files, so the static API **is** the live API, frozen at harvest time.
      (`source`, `theme`, `landscape`, `geography`, `data_kind`, `access`, `license`,
      `processing_status`; `summary.facets` already carries each resource's values).
 4. Fetch `v1/records/<source>/<id>.json` when a card is opened.
-
-**Scale:**
-
-- Summaries are sharded at 2,000 records per file.
-- Today, with 119 resources, the whole export is about 1.3 MB.
-- GitHub Pages limits: 1 GB per site, about 100 GB of traffic a month, 10 builds an hour. They
-  leave room for tens of thousands of records.
-- When in-browser search becomes too heavy, run `serve` on a free server and point the website at
-  it. Contract and filters stay the same; only the base URL changes.
 
 ## 4. Data contract
 
